@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>I Love Bam 💜</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box }
+  body { background:#03000b; overflow:hidden }
+  canvas { display:block; cursor:grab }
+  canvas:active { cursor:grabbing }
+  #tip {
+    position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
+    color:rgba(220,170,255,.28); font:600 12px Arial;
+    letter-spacing:.5px; pointer-events:none
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="tip">drag to rotate &nbsp;·&nbsp; scroll / pinch to zoom</div>
+<script>
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+let W, H;
+const resize = () => { W = cv.width = innerWidth; H = cv.height = innerHeight; };
+resize(); addEventListener('resize', resize);
+
+/* ───────── base 2D heart curve, finely sampled, with cumulative arclength ───────── */
+const N0 = 2400;
+const baseX = new Float64Array(N0 + 1);
+const baseY = new Float64Array(N0 + 1);
+const baseCum = new Float64Array(N0 + 1);
+
+for (let i = 0; i <= N0; i++) {
+  const t = (2 * Math.PI * i) / N0;
+  baseX[i] =  16 * Math.sin(t) ** 3;
+  baseY[i] = -(13*Math.cos(t) - 5*Math.cos(2*t) - 2*Math.cos(3*t) - Math.cos(4*t));
+}
+baseCum[0] = 0;
+for (let i = 1; i <= N0; i++) {
+  baseCum[i] = baseCum[i-1] + Math.hypot(baseX[i]-baseX[i-1], baseY[i]-baseY[i-1]);
+}
+const baseTotalLen = baseCum[N0];
+
+// arc-length -> (x,y) on the base curve, via binary search + lerp
+function posAtArc(a) {
+  a = ((a % baseTotalLen) + baseTotalLen) % baseTotalLen;
+  let lo = 0, hi = N0;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (baseCum[mid] < a) lo = mid + 1; else hi = mid;
+  }
+  const i1 = Math.max(1, lo), i0 = i1 - 1;
+  const span = baseCum[i1] - baseCum[i0] || 1e-9;
+  const f = (a - baseCum[i0]) / span;
+  return {
+    x: baseX[i0] + (baseX[i1]-baseX[i0]) * f,
+    y: baseY[i0] + (baseY[i1]-baseY[i0]) * f
+  };
+}
+
+/* ───────── build volumetric heart: stacked rings of "I Love Bam " text ───────── */
+const LABEL = 'I Love Bam ';
+const CW    = 1.35;      // world-unit width per character slot
+const ZN    = 34, ZR = 9.4;
+
+const rings = []; // { z, s, ringLen, count }
+for (let zi = 0; zi <= ZN; zi++) {
+  const z = -ZR + 2 * ZR * zi / ZN;
+  const s = Math.sqrt(Math.max(0, 1 - (z / ZR) ** 2));
+  if (s < .14) continue;
+  const ringLen = baseTotalLen * s;
+  const count   = Math.max(LABEL.length, Math.round(ringLen / CW));
+  rings.push({ z, s, ringLen, count, dir: (zi % 2 === 0) ? 1 : -1 });
+}
+
+let totalPts = 0;
+for (const r of rings) totalPts += r.count;
+const buf = Array.from({ length: totalPts }, () => ({}));
+
+/* ───────── interaction state ───────── */
+let rotX = -.22, rotY = 0, zoom = 1.05;
+let dragging = false, lx = 0, ly = 0;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+cv.addEventListener('mousedown', e => { dragging=true; lx=e.clientX; ly=e.clientY; });
+addEventListener('mousemove', e => {
+  if (!dragging) return;
+  rotY += (e.clientX - lx) * .006; rotX += (e.clientY - ly) * .006;
+  lx = e.clientX; ly = e.clientY;
+});
+addEventListener('mouseup', () => dragging = false);
+cv.addEventListener('wheel', e => {
+  zoom = clamp(zoom * (e.deltaY > 0 ? .91 : 1.10), .25, 5);
+  e.preventDefault();
+}, { passive:false });
+
+let pd = 0;
+const pinch = t => Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
+cv.addEventListener('touchstart', e => {
+  if (e.touches.length === 1) { dragging=true; lx=e.touches[0].clientX; ly=e.touches[0].clientY; }
+  else pd = pinch(e.touches);
+}, { passive:false });
+cv.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (e.touches.length === 1 && dragging) {
+    rotY += (e.touches[0].clientX-lx)*.006; rotX += (e.touches[0].clientY-ly)*.006;
+    lx=e.touches[0].clientX; ly=e.touches[0].clientY;
+  } else if (e.touches.length === 2) {
+    const d = pinch(e.touches);
+    zoom = clamp(zoom * d/pd, .25, 5); pd = d;
+  }
+}, { passive:false });
+cv.addEventListener('touchend', () => dragging = false);
+
+/* ───────── 3D projection ───────── */
+function project(x, y, z) {
+  const cy = Math.cos(rotY), sy = Math.sin(rotY);
+  const x1 = x*cy + z*sy, z1 = -x*sy + z*cy;
+  const cx2 = Math.cos(rotX), sx2 = Math.sin(rotX);
+  const y1 = y*cx2 - z1*sx2, z2 = y*sx2 + z1*cx2;
+  const FL = 360, sc = zoom * Math.min(W, H) / 30;
+  const f  = FL / (FL + z2 * 8);
+  return { px: x1*sc*f + W*.5, py: y1*sc*f + H*.5, pz: z2, f };
+}
+
+/* ───────── render loop ───────── */
+let frame = 0;
+
+(function loop() {
+  cx.clearRect(0, 0, W, H);
+
+  const bg = cx.createRadialGradient(W*.5, H*.5, 0, W*.5, H*.5, Math.max(W,H)*.58);
+  bg.addColorStop(0, 'rgba(60,0,130,.22)');
+  bg.addColorStop(1, 'rgba(0,0,0,0)');
+  cx.fillStyle = bg; cx.fillRect(0, 0, W, H);
+
+  const pulse = 1 + .045 * Math.sin(frame * .044);
+  const flowT = frame * .028;   // flow speed — words gliding along each ring
+
+  const sc = zoom * Math.min(W, H) / 30;
+  const fs = Math.max(7, Math.round(CW * sc * .62));
+  cx.font = `600 ${fs}px Arial, sans-serif`;
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+
+  let bi = 0;
+  for (const r of rings) {
+    const phase = r.dir * flowT * 1.6;          // each ring glides smoothly along its loop
+    for (let ci = 0; ci < r.count; ci++) {
+      const arcLocal = ci * CW + phase;
+      const baseArc  = arcLocal / r.s;
+      const bp = posAtArc(baseArc);
+      const x = bp.x * r.s * pulse;
+      const y = bp.y * r.s * pulse;
+      const z = r.z * pulse;
+
+      const ch = LABEL[((ci % LABEL.length) + LABEL.length) % LABEL.length];
+      const pr = project(x, y, z);
+
+      buf[bi].px = pr.px; buf[bi].py = pr.py; buf[bi].pz = pr.pz; buf[bi].f = pr.f;
+      buf[bi].ch = ch; buf[bi].idx = bi;
+      bi++;
+    }
+  }
+
+  buf.sort((a, b) => a.pz - b.pz);
+
+  for (let i = 0; i < buf.length; i++) {
+    const p = buf[i];
+    const wave   = frame * .015 + p.idx * .05;
+    const hue    = 300 + 55 * Math.sin(wave);
+    const bright = clamp(p.f, .6, 1.5);
+    const t01    = (bright - .6) / .9;
+    const lit    = Math.round(30 + 60 * t01);
+    const alp    = clamp(.16 + .84 * t01, .16, 1);
+
+    cx.shadowColor = `hsl(${hue},100%,76%)`;
+    cx.shadowBlur  = clamp(9 * t01, 1, 11);
+    cx.fillStyle   = `hsla(${hue},88%,${lit}%,${alp})`;
+    cx.fillText(p.ch, p.px, p.py);
+  }
+  cx.shadowBlur = 0;
+
+  if (!dragging) rotY += .009;
+  frame++;
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
